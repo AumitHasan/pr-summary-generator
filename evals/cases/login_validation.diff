@@ -1,0 +1,48 @@
+diff --git a/src/auth/service.py b/src/auth/service.py
+index 3a1b2c3..9d8e7f6 100644
+--- a/src/auth/service.py
++++ b/src/auth/service.py
+@@ -1,14 +1,29 @@
+ from datetime import datetime, timedelta
++import re
+ 
+-def auth(username, password):
+-    user = db.find_user(username)
+-    if user and user.password == password:
+-        return make_token(user)
+-    return None
++PASSWORD_RE = re.compile(r"^(?=.*[A-Za-z])(?=.*\d).{8,}$")
++
++
++def authenticate(username, password, remember_me=False):
++    """Validate credentials and issue a token.
++
++    Renamed from auth(). Callers must update.
++    """
++    if not PASSWORD_RE.match(password or ""):
++        raise ValueError("Password does not meet complexity requirements")
++    user = db.find_user(username)
++    if user and verify_hash(user.password_hash, password):
++        ttl = timedelta(days=30) if remember_me else timedelta(hours=1)
++        return make_token(user, expires_in=ttl)
++    return None
+ 
+ 
+-def make_token(user):
+-    return jwt.encode({"sub": user.id}, SECRET)
++def make_token(user, expires_in=timedelta(hours=1)):
++    exp = datetime.utcnow() + expires_in
++    return jwt.encode({"sub": user.id, "exp": exp}, SECRET)
+diff --git a/src/api/routes.py b/src/api/routes.py
+index 1122334..5566778 100644
+--- a/src/api/routes.py
++++ b/src/api/routes.py
+@@ -10,7 +10,7 @@ from auth.service import authenticate
+ @app.route("/login", methods=["POST"])
+ def login():
+     data = request.get_json()
+-    token = auth(data["username"], data["password"])
++    token = authenticate(data["username"], data["password"], data.get("remember_me", False))
+     if token:
+         return jsonify({"token": token})
+     return jsonify({"error": "invalid credentials"}), 401
