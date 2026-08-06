@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from prsum.summarize import _parse_json_tolerantly, summarize_diff
+from prsum.summarize import SINGLE_PASS_LINE_LIMIT, _parse_json_tolerantly, summarize_diff
 
 CANNED_JSON = {
     "summary": ["Added input validation", "Updated error handling"],
@@ -184,3 +184,152 @@ def test_summarize_diff_tolerates_fenced_response():
     fake = _FakeClient(raw)
     result = summarize_diff(SAMPLE_DIFF, client=fake)
     assert result.validate() == []
+
+
+# ===== M5: map-reduce path =====
+
+TWO_FILE_DIFF = """\
+diff --git a/src/login.py b/src/login.py
+index abc1234..def5678 100644
+--- a/src/login.py
++++ b/src/login.py
+@@ -1,5 +1,8 @@
+ def login(username, password):
+-    return authenticate(username, password)
++    if not username or not password:
++        raise ValueError("username and password required")
++    return authenticate(username, password)
+diff --git a/src/auth.py b/src/auth.py
+index 111aaaa..222bbbb 100644
+--- a/src/auth.py
++++ b/src/auth.py
+@@ -1,3 +1,5 @@
+ def authenticate(username, password):
+-    return check_db(username, password)
++    user = get_user(username)
++    if user is None:
++        return False
++    return verify_password(user, password)
+"""
+
+
+class _MultiMessages:
+    """Fake messages that returns different canned text per call (or raises)."""
+
+    def __init__(self, responses: list) -> None:
+        self._responses = responses
+        self.calls: list[dict] = []
+
+    def create(self, **kwargs):
+        idx = len(self.calls)
+        self.calls.append(kwargs)
+        r = self._responses[idx]
+        if isinstance(r, BaseException):
+            raise r
+        return _FakeResponse(r)
+
+
+class _MultiClient:
+    def __init__(self, responses: list) -> None:
+        self.messages = _MultiMessages(responses)
+
+
+def _multi_client(*responses) -> _MultiClient:
+    """Build a _MultiClient where each positional arg is a raw response string."""
+    return _MultiClient(list(responses))
+
+
+_CANNED = json.dumps(CANNED_JSON)
+
+
+# --- routing ---
+
+def test_map_reduce_makes_three_calls():
+    fake = _multi_client(_CANNED, _CANNED, _CANNED)
+    summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
+    assert len(fake.messages.calls) == 3
+
+
+def test_map_reduce_result_is_schema_valid():
+    fake = _multi_client(_CANNED, _CANNED, _CANNED)
+    result = summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
+    assert result.validate() == []
+
+
+def test_map_reduce_sets_files_reviewed():
+    fake = _multi_client(_CANNED, _CANNED, _CANNED)
+    result = summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
+    assert result.files_reviewed == 2
+
+
+def test_map_reduce_sets_truncated_false():
+    fake = _multi_client(_CANNED, _CANNED, _CANNED)
+    result = summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
+    assert result.truncated is False
+
+
+def test_single_pass_still_one_call_on_two_file_diff():
+    fake = _make_client()
+    summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=9999)
+    assert len(fake.messages.calls) == 1
+
+
+def test_map_reduce_file_paths_in_map_calls():
+    fake = _multi_client(_CANNED, _CANNED, _CANNED)
+    summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
+    assert "src/login.py" in fake.messages.calls[0]["messages"][0]["content"]
+    assert "src/auth.py" in fake.messages.calls[1]["messages"][0]["content"]
+
+
+def test_map_reduce_reduce_call_contains_per_file_findings():
+    fake = _multi_client(_CANNED, _CANNED, _CANNED)
+    summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
+    # Third call is reduce — its user message must contain the JSON findings
+    reduce_content = fake.messages.calls[2]["messages"][0]["content"]
+    assert "Added input validation" in reduce_content
+
+
+# --- failure tolerance ---
+
+def test_map_reduce_tolerates_single_file_map_failure():
+    # First map call raises; second map and reduce succeed
+    fake = _multi_client(RuntimeError("API error"), _CANNED, _CANNED)
+    result = summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
+    assert len(fake.messages.calls) == 3
+    assert result.validate() == []
+
+
+def test_map_failure_placeholder_reaches_reduce():
+    # When map raises, reduce still gets a non-empty findings list
+    fake = _multi_client(RuntimeError("fail"), _CANNED, _CANNED)
+    summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
+    reduce_content = fake.messages.calls[2]["messages"][0]["content"]
+    assert "Could not analyze" in reduce_content
+
+
+# --- truncation ---
+
+def test_truncated_when_files_exceed_max_files():
+    fake = _make_client()
+    result = summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=9999, _max_files=1)
+    assert result.truncated is True
+    assert result.files_reviewed == 1
+
+
+def test_not_truncated_when_files_within_max_files():
+    fake = _make_client()
+    result = summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=9999)
+    assert result.truncated is False
+
+
+def test_truncated_single_pass_makes_one_call():
+    # Truncation on single-pass path doesn't add extra calls
+    fake = _make_client()
+    summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=9999, _max_files=1)
+    assert len(fake.messages.calls) == 1
+
+
+# --- default threshold is sane ---
+
+def test_default_single_pass_limit_is_400():
+    assert SINGLE_PASS_LINE_LIMIT == 400
