@@ -1,0 +1,46 @@
+diff --git a/src/shared/layouts/NavContent.tsx b/src/shared/layouts/NavContent.tsx
+index 908c18d1..af459e81 100644
+--- a/src/shared/layouts/NavContent.tsx
++++ b/src/shared/layouts/NavContent.tsx
+@@ -160,7 +160,7 @@ const NavContent = ({ sections }: { sections: SidebarSections }) => {
+               sx={{
+                 display: 'flex',
+                 alignItems: 'center',
+-                gap: 1,
++                gap: 0.5,
+                 textDecoration: 'none',
+                 color: 'inherit',
+                 flex: 1,
+@@ -211,20 +211,20 @@ const NavContent = ({ sections }: { sections: SidebarSections }) => {
+                   </Typography>
+                 )}
+               </Box>
+-              <Typography
+-                component="span"
++              <Box
++                aria-hidden
+                 sx={{
+-                  flex: 1,
+-                  minWidth: 0,
+-                  fontFamily: `"Finger Paint", ${theme.typography.fontFamily}`,
+-                  fontSize: 24,
+-                  fontWeight: 400,
+-                  lineHeight: 1,
+-                  color: 'success.main',
+-                  whiteSpace: 'normal',
+-                  overflowWrap: 'break-word',
+-                  wordBreak: 'break-word',
++                  height: 24,
++                  flexShrink: 0,
++                  alignSelf: 'center',
++                  borderLeft: `1px solid ${theme.palette.stroke.divider}`,
+                 }}
++              />
++              <Typography
++                component="span"
++                variant="title6SemiBold"
++                color="text.primary"
++                sx={{ flex: 1, minWidth: 0, wordBreak: 'break-word', lineHeight: '20px' }}
+               >
+                 {brandName}
+               </Typography>

@@ -25,17 +25,26 @@ index abc1234..def5678 100644
 """
 
 
-class _FakeContent:
+# ---------------------------------------------------------------------------
+# Fake Groq client — mirrors client.chat.completions.create() interface
+# ---------------------------------------------------------------------------
+
+class _FakeMessage:
     def __init__(self, text: str) -> None:
-        self.text = text
+        self.content = text
+
+
+class _FakeChoice:
+    def __init__(self, text: str) -> None:
+        self.message = _FakeMessage(text)
 
 
 class _FakeResponse:
     def __init__(self, text: str) -> None:
-        self.content = [_FakeContent(text)]
+        self.choices = [_FakeChoice(text)]
 
 
-class _FakeMessages:
+class _FakeCompletions:
     def __init__(self, response_text: str) -> None:
         self._text = response_text
         self.calls: list[dict] = []
@@ -45,9 +54,14 @@ class _FakeMessages:
         return _FakeResponse(self._text)
 
 
+class _FakeChat:
+    def __init__(self, response_text: str) -> None:
+        self.completions = _FakeCompletions(response_text)
+
+
 class _FakeClient:
     def __init__(self, response_text: str) -> None:
-        self.messages = _FakeMessages(response_text)
+        self.chat = _FakeChat(response_text)
 
 
 def _make_client(data: dict | None = None) -> _FakeClient:
@@ -55,12 +69,51 @@ def _make_client(data: dict | None = None) -> _FakeClient:
     return _FakeClient(json.dumps(payload))
 
 
-# --- summarize_diff: call count and schema validity ---
+# ---------------------------------------------------------------------------
+# Multi-response fake for map-reduce tests
+# ---------------------------------------------------------------------------
+
+class _MultiCompletions:
+    """Returns different canned responses per call, or raises."""
+
+    def __init__(self, responses: list) -> None:
+        self._responses = responses
+        self.calls: list[dict] = []
+
+    def create(self, **kwargs):
+        idx = len(self.calls)
+        self.calls.append(kwargs)
+        r = self._responses[idx]
+        if isinstance(r, BaseException):
+            raise r
+        return _FakeResponse(r)
+
+
+class _MultiChat:
+    def __init__(self, responses: list) -> None:
+        self.completions = _MultiCompletions(responses)
+
+
+class _MultiClient:
+    def __init__(self, responses: list) -> None:
+        self.chat = _MultiChat(responses)
+
+
+def _multi_client(*responses) -> _MultiClient:
+    return _MultiClient(list(responses))
+
+
+_CANNED = json.dumps(CANNED_JSON)
+
+
+# ---------------------------------------------------------------------------
+# summarize_diff: call count and schema validity
+# ---------------------------------------------------------------------------
 
 def test_summarize_diff_makes_exactly_one_call():
     fake = _make_client()
     summarize_diff(SAMPLE_DIFF, client=fake)
-    assert len(fake.messages.calls) == 1
+    assert len(fake.chat.completions.calls) == 1
 
 
 def test_summarize_diff_returns_valid_result():
@@ -87,50 +140,56 @@ def test_summarize_diff_result_has_summary():
     assert len(result.summary) >= 1
 
 
-# --- model and max_tokens wiring ---
+# ---------------------------------------------------------------------------
+# model and max_tokens wiring
+# ---------------------------------------------------------------------------
 
 def test_summarize_diff_uses_model_kwarg(monkeypatch):
     monkeypatch.delenv("PRSUM_MODEL", raising=False)
     fake = _make_client()
-    summarize_diff(SAMPLE_DIFF, model="claude-haiku-4-5", client=fake)
-    assert fake.messages.calls[0]["model"] == "claude-haiku-4-5"
+    summarize_diff(SAMPLE_DIFF, model="llama-3.1-8b-instant", client=fake)
+    assert fake.chat.completions.calls[0]["model"] == "llama-3.1-8b-instant"
 
 
 def test_summarize_diff_uses_env_model(monkeypatch):
-    monkeypatch.setenv("PRSUM_MODEL", "claude-haiku-4-5")
+    monkeypatch.setenv("PRSUM_MODEL", "llama-3.1-8b-instant")
     fake = _make_client()
     summarize_diff(SAMPLE_DIFF, client=fake)
-    assert fake.messages.calls[0]["model"] == "claude-haiku-4-5"
+    assert fake.chat.completions.calls[0]["model"] == "llama-3.1-8b-instant"
 
 
 def test_summarize_diff_default_model(monkeypatch):
     monkeypatch.delenv("PRSUM_MODEL", raising=False)
     fake = _make_client()
     summarize_diff(SAMPLE_DIFF, client=fake)
-    assert fake.messages.calls[0]["model"] == "claude-sonnet-5"
+    assert fake.chat.completions.calls[0]["model"] == "llama-3.3-70b-versatile"
 
 
 def test_summarize_diff_env_max_tokens(monkeypatch):
     monkeypatch.setenv("PRSUM_MAX_TOKENS", "512")
     fake = _make_client()
     summarize_diff(SAMPLE_DIFF, client=fake)
-    assert fake.messages.calls[0]["max_tokens"] == 512
+    assert fake.chat.completions.calls[0]["max_tokens"] == 512
 
 
 def test_summarize_diff_diff_appears_in_user_message():
     fake = _make_client()
     summarize_diff(SAMPLE_DIFF, client=fake)
-    user_content = fake.messages.calls[0]["messages"][0]["content"]
+    # messages[1] is the user turn
+    user_content = fake.chat.completions.calls[0]["messages"][1]["content"]
     assert "diff --git" in user_content
 
 
 def test_summarize_diff_system_prompt_present():
     fake = _make_client()
     summarize_diff(SAMPLE_DIFF, client=fake)
-    assert fake.messages.calls[0]["system"]
+    # messages[0] is the system turn
+    assert fake.chat.completions.calls[0]["messages"][0]["content"]
 
 
-# --- tolerant JSON parsing ---
+# ---------------------------------------------------------------------------
+# tolerant JSON parsing
+# ---------------------------------------------------------------------------
 
 def test_parse_json_strips_json_fence():
     text = '```json\n{"risk": {"level": "low", "rationale": "ok"}}\n```'
@@ -161,7 +220,9 @@ def test_parse_json_invalid_returns_empty_dict():
     assert data == {}
 
 
-# --- coercion survives into summarize_diff ---
+# ---------------------------------------------------------------------------
+# coercion survives into summarize_diff
+# ---------------------------------------------------------------------------
 
 def test_summarize_diff_coerces_wrong_case_risk():
     fake = _make_client({**CANNED_JSON, "risk": {"level": "LOW", "rationale": "fine"}})
@@ -186,7 +247,9 @@ def test_summarize_diff_tolerates_fenced_response():
     assert result.validate() == []
 
 
-# ===== M5: map-reduce path =====
+# ---------------------------------------------------------------------------
+# M5: map-reduce path
+# ---------------------------------------------------------------------------
 
 TWO_FILE_DIFF = """\
 diff --git a/src/login.py b/src/login.py
@@ -213,41 +276,12 @@ index 111aaaa..222bbbb 100644
 """
 
 
-class _MultiMessages:
-    """Fake messages that returns different canned text per call (or raises)."""
-
-    def __init__(self, responses: list) -> None:
-        self._responses = responses
-        self.calls: list[dict] = []
-
-    def create(self, **kwargs):
-        idx = len(self.calls)
-        self.calls.append(kwargs)
-        r = self._responses[idx]
-        if isinstance(r, BaseException):
-            raise r
-        return _FakeResponse(r)
-
-
-class _MultiClient:
-    def __init__(self, responses: list) -> None:
-        self.messages = _MultiMessages(responses)
-
-
-def _multi_client(*responses) -> _MultiClient:
-    """Build a _MultiClient where each positional arg is a raw response string."""
-    return _MultiClient(list(responses))
-
-
-_CANNED = json.dumps(CANNED_JSON)
-
-
 # --- routing ---
 
 def test_map_reduce_makes_three_calls():
     fake = _multi_client(_CANNED, _CANNED, _CANNED)
     summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
-    assert len(fake.messages.calls) == 3
+    assert len(fake.chat.completions.calls) == 3
 
 
 def test_map_reduce_result_is_schema_valid():
@@ -271,39 +305,38 @@ def test_map_reduce_sets_truncated_false():
 def test_single_pass_still_one_call_on_two_file_diff():
     fake = _make_client()
     summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=9999)
-    assert len(fake.messages.calls) == 1
+    assert len(fake.chat.completions.calls) == 1
 
 
 def test_map_reduce_file_paths_in_map_calls():
     fake = _multi_client(_CANNED, _CANNED, _CANNED)
     summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
-    assert "src/login.py" in fake.messages.calls[0]["messages"][0]["content"]
-    assert "src/auth.py" in fake.messages.calls[1]["messages"][0]["content"]
+    # messages[1] is the user turn for each map call
+    assert "src/login.py" in fake.chat.completions.calls[0]["messages"][1]["content"]
+    assert "src/auth.py" in fake.chat.completions.calls[1]["messages"][1]["content"]
 
 
 def test_map_reduce_reduce_call_contains_per_file_findings():
     fake = _multi_client(_CANNED, _CANNED, _CANNED)
     summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
     # Third call is reduce — its user message must contain the JSON findings
-    reduce_content = fake.messages.calls[2]["messages"][0]["content"]
+    reduce_content = fake.chat.completions.calls[2]["messages"][1]["content"]
     assert "Added input validation" in reduce_content
 
 
 # --- failure tolerance ---
 
 def test_map_reduce_tolerates_single_file_map_failure():
-    # First map call raises; second map and reduce succeed
     fake = _multi_client(RuntimeError("API error"), _CANNED, _CANNED)
     result = summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
-    assert len(fake.messages.calls) == 3
+    assert len(fake.chat.completions.calls) == 3
     assert result.validate() == []
 
 
 def test_map_failure_placeholder_reaches_reduce():
-    # When map raises, reduce still gets a non-empty findings list
     fake = _multi_client(RuntimeError("fail"), _CANNED, _CANNED)
     summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=0)
-    reduce_content = fake.messages.calls[2]["messages"][0]["content"]
+    reduce_content = fake.chat.completions.calls[2]["messages"][1]["content"]
     assert "Could not analyze" in reduce_content
 
 
@@ -323,10 +356,9 @@ def test_not_truncated_when_files_within_max_files():
 
 
 def test_truncated_single_pass_makes_one_call():
-    # Truncation on single-pass path doesn't add extra calls
     fake = _make_client()
     summarize_diff(TWO_FILE_DIFF, client=fake, _single_pass_limit=9999, _max_files=1)
-    assert len(fake.messages.calls) == 1
+    assert len(fake.chat.completions.calls) == 1
 
 
 # --- default threshold is sane ---

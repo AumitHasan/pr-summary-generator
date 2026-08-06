@@ -48,7 +48,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "  git diff main | python cli.py\n"
             "  python cli.py --file changes.diff\n"
             "  python cli.py --file changes.diff --json\n"
-            "  python cli.py --file changes.diff --model claude-haiku-4-5\n"
+            "  python cli.py --file changes.diff --model llama-3.1-8b-instant\n"
         ),
     )
     parser.add_argument(

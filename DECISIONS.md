@@ -46,5 +46,11 @@ Diff parsing and rendering are deterministic and covered by exact-match unit
 tests. Generated text is checked for schema validity in evals rather than
 asserted exact, because exact-match assertions on model output are brittle.
 
-<!-- D8+ get added here as real model calls surface new trade-offs, including
-     any earlier decision that gets reversed. -->
+## D8 — Switched to Groq for eval (free tier, no Anthropic credits needed)
+Using Groq (`llama-3.3-70b-versatile`) for evaluation runs. Engine design is
+model-agnostic by D6 — swapping required one file change (`prsum/summarize.py`):
+`_call_model` now uses `client.chat.completions.create` with system/user as
+separate message dicts (OpenAI-compatible shape), and the default client is
+`groq.Groq()`. `groq` replaces `anthropic` in `requirements.txt`.
+Will switch back to Claude Sonnet once org API key is available — only the
+`client` object and `_DEFAULT_MODEL` need updating at that point.

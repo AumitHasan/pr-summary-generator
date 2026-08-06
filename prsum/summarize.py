@@ -11,7 +11,7 @@ from prsum.models import ReviewResult
 _PROMPTS_PATH = Path(__file__).parent.parent / "prompts" / "summarize.md"
 _FENCE_RE = re.compile(r"```[a-z]*\n(.*?)```", re.DOTALL)
 
-_DEFAULT_MODEL = "claude-sonnet-5"
+_DEFAULT_MODEL = "llama-3.3-70b-versatile"
 _DEFAULT_MAX_TOKENS = 1500
 SINGLE_PASS_LINE_LIMIT = 400
 MAX_FILES = 40
@@ -68,14 +68,16 @@ def _call_model(
     max_tokens: int,
     client,
 ) -> str:
-    """Isolated Anthropic call — the only place that touches the API."""
-    response = client.messages.create(
+    """Single call to the injected provider client."""
+    response = client.chat.completions.create(
         model=model,
         max_tokens=max_tokens,
-        system=system,
-        messages=[{"role": "user", "content": user}],
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
     )
-    return response.content[0].text
+    return response.choices[0].message.content
 
 
 def _map_file(
@@ -123,12 +125,12 @@ def summarize_diff(
     _single_pass_limit and _max_files are underscore-prefixed to signal
     they are intended for testing and not part of the stable public API.
     """
-    if client is None:
-        import anthropic
-        client = anthropic.Anthropic()
-
     if model is None:
         model = os.environ.get("PRSUM_MODEL", _DEFAULT_MODEL)
+
+    if client is None:
+        import groq
+        client = groq.Groq()
 
     max_tokens = int(os.environ.get("PRSUM_MAX_TOKENS", _DEFAULT_MAX_TOKENS))
 
